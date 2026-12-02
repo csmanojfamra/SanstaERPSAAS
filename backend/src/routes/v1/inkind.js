@@ -205,7 +205,12 @@ router.get('/receipts/:id/pdf', async (req, res, next) => {
     res.setHeader('Content-Disposition', `inline; filename="${filename}"`)
     res.send(buffer)
   } catch (err) {
-    next(err)
+    console.error('In-kind receipt PDF failed', err)
+    return res.status(500).json({
+      success: false,
+      message: err.message || 'Could not generate in-kind receipt',
+      code: 'RECEIPT_GENERATION_FAILED',
+    })
   }
 })
 

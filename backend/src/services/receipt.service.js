@@ -414,25 +414,11 @@ async function generateReceiptBuffer(donation, trust) {
   })
 }
 
-function drawLeftRuns(doc, text, x, y, opts = {}) {
-  const size = opts.size || 8
-  const maxRight = x + (opts.width || 400)
-  let cursor = x
-  for (const run of scriptRuns(text).filter((run) => run.text.length)) {
-    if (run.hindi) useHindi(doc, opts.bold)
-    else useLatin(doc, opts.bold)
-    doc.fillColor(opts.color || COLORS.black).fontSize(size)
-    const w = doc.widthOfString(run.text)
-    if (cursor + w > maxRight + 1) break
-    doc.text(run.text, cursor, y, { lineBreak: false })
-    cursor += w
-  }
-}
-
-function qtyLabel(value) {
+function plainQty(value) {
   const n = Number(value)
-  if (!Number.isFinite(n)) return '—'
-  return n.toLocaleString('en-IN', { maximumFractionDigits: 3 })
+  if (!Number.isFinite(n)) return '-'
+  const rounded = Math.round(n * 1000) / 1000
+  return String(rounded)
 }
 
 async function generateInKindReceiptBuffer(receipt, trust) {
@@ -458,7 +444,7 @@ async function generateInKindReceiptBuffer(receipt, trust) {
       }
       paintPage()
 
-      textHindi(doc, 'ॐ', innerX, y, { align: 'center', width: innerW, size: 18, color: primary, bold: true })
+      textHindi(doc, 'ॐ', innerX, y, { align: 'center', width: innerW, size: 18, color: primary, bold: false })
       y += 24
 
       const nameHi = String(trust.name_hindi || '').trim()
@@ -490,7 +476,7 @@ async function generateInKindReceiptBuffer(receipt, trust) {
         width: innerW,
         size: 13,
         color: '#FFFFFF',
-        bold: true,
+        bold: false,
       })
       textLatin(doc, 'IN-KIND DONATION RECEIPT', innerX, y + 24, {
         align: 'center',
@@ -501,7 +487,7 @@ async function generateInKindReceiptBuffer(receipt, trust) {
       })
       y += titleH + 8
 
-      textHindi(doc, 'यह नकद रसीद नहीं है। वस्तु दान स्टॉक में दर्ज होता है, रोकड़ बही में नहीं।', innerX, y, {
+      textHindi(doc, 'निम्नलिखित दाता से निम्न विवरणानुसार दान प्राप्त हुआ।', innerX, y, {
         width: innerW,
         size: 8,
         color: secondary,
@@ -528,41 +514,18 @@ async function generateInKindReceiptBuffer(receipt, trust) {
       })
       y += receiptRowH + 10
 
-      textHindi(doc, 'दाता से वस्तु के रूप में दान प्राप्त हुआ।', innerX, y, { width: innerW, size: 8 })
-      y += 12
       textLatin(doc, 'Received in kind from:', innerX, y, { width: innerW, size: 8 })
       y += 14
 
-      y = drawTableRow(doc, innerX, y, innerW, 'दाता का नाम', receipt.donor_name, 130)
-      y = drawTableRow(doc, innerX, y, innerW, 'मोबाइल', receipt.donor_mobile || '—', 130)
-      y = drawTableRow(doc, innerX, y, innerW, 'शहर', receipt.donor_city || '—', 130)
+      y = drawTableRow(doc, innerX, y, innerW, 'दाता का नाम', receipt.donor_name || '-', 130)
+      y = drawTableRow(doc, innerX, y, innerW, 'मोबाइल', receipt.donor_mobile || '-', 130)
+      y = drawTableRow(doc, innerX, y, innerW, 'शहर', receipt.donor_city || '-', 130)
       y += 12
 
-      textHindi(doc, 'प्राप्त वस्तुएँ', innerX, y, { size: 9, bold: true, color: secondary })
+      textHindi(doc, 'प्राप्त वस्तु', innerX, y, { size: 9, bold: false, color: secondary })
       y += 12
       textLatin(doc, 'Items received', innerX, y, { size: 8, bold: true, color: secondary })
       y += 14
-
-      const cols = [
-        { key: 'item', labelHi: 'वस्तु', labelEn: 'Item', w: 150 },
-        { key: 'qty', labelHi: 'मात्रा', labelEn: 'Qty', w: 70 },
-        { key: 'weight', labelHi: 'वजन', labelEn: 'Weight', w: 70 },
-        { key: 'detail', labelHi: 'विवरण', labelEn: 'Details', w: 145 },
-        { key: 'value', labelHi: 'मूल्य', labelEn: 'Est. value', w: innerW - 435 },
-      ]
-
-      const drawItemHeader = () => {
-        const h = 28
-        doc.rect(innerX, y, innerW, h).fill(secondary)
-        let x = innerX
-        for (const col of cols) {
-          textHindi(doc, col.labelHi, x + 4, y + 3, { width: col.w - 8, size: 7, color: '#FFFFFF' })
-          textLatin(doc, col.labelEn, x + 4, y + 15, { width: col.w - 8, size: 7, color: '#FFFFFF', bold: true })
-          x += col.w
-        }
-        y += h
-      }
-      drawItemHeader()
 
       const lines = receipt.lines || []
       for (const line of lines) {
@@ -570,28 +533,28 @@ async function generateInKindReceiptBuffer(receipt, trust) {
           doc.addPage()
           paintPage()
           y = 36
-          drawItemHeader()
         }
-        const rowH = 22
-        doc.rect(innerX, y, innerW, rowH).lineWidth(0.4).strokeColor(secondary).stroke()
-        const weight =
-          line.weight != null && line.weight !== ''
-            ? `${qtyLabel(line.weight)} ${line.weight_unit || ''}`.trim()
-            : '—'
-        const cells = [
-          line.stock_item?.name || '—',
-          `${qtyLabel(line.quantity)} ${line.stock_item?.unit || ''}`.trim(),
-          weight,
-          line.description || '—',
-          line.estimated_value != null && line.estimated_value !== ''
-            ? `Rs. ${formatIndianNumber(Number(line.estimated_value))}`
-            : '—',
+        const parts = [
+          line.stock_item?.name || 'Item',
+          `${plainQty(line.quantity)} ${line.stock_item?.unit || ''}`.trim(),
         ]
-        let x = innerX
-        cells.forEach((value, index) => {
-          drawLeftRuns(doc, String(value), x + 4, y + 6, { width: cols[index].w - 8, size: 8 })
-          x += cols[index].w
-        })
+        if (line.weight != null && line.weight !== '' && Number(line.weight) > 0) {
+          parts.push(`${plainQty(line.weight)} ${line.weight_unit || ''}`.trim())
+        }
+        if (line.description) parts.push(String(line.description))
+        if (line.estimated_value != null && line.estimated_value !== '') {
+          parts.push(`Rs. ${formatIndianNumber(Number(line.estimated_value))}`)
+        }
+        const rowH = 20
+        const rowText = parts.join(', ')
+        doc.rect(innerX, y, innerW, rowH).lineWidth(0.5).strokeColor(COLORS.maroon).stroke()
+        doc.moveTo(innerX + 70, y).lineTo(innerX + 70, y + rowH).stroke()
+        textHindi(doc, 'वस्तु', innerX + 6, y + 6, { width: 58, bold: false, color: COLORS.maroon, size: 8 })
+        if (hasDevanagari(rowText)) {
+          textHindi(doc, rowText, innerX + 76, y + 6, { width: innerW - 84, size: 8, bold: false })
+        } else {
+          textLatin(doc, rowText, innerX + 76, y + 6, { width: innerW - 84, size: 8 })
+        }
         y += rowH
       }
 
@@ -604,20 +567,24 @@ async function generateInKindReceiptBuffer(receipt, trust) {
         y = 36
       }
       doc.rect(innerX, y, innerW, boxH).lineWidth(1.2).strokeColor(primary).stroke()
-      textHindi(doc, 'अनुमानित मूल्य', innerX + 8, y + 6, { color: secondary, bold: true, size: 8 })
+      textHindi(doc, 'अनुमानित मूल्य', innerX + 8, y + 6, { color: secondary, bold: false, size: 8 })
       textLatin(doc, 'Estimated value (not cash received)', innerX + 8, y + 18, { color: secondary, size: 8 })
       if (estimated > 0) {
         textLatin(doc, `Rs. ${formatIndianNumber(estimated)}/-`, innerX + 8, y + 32, { size: 14, bold: true, color: primary })
         textHindi(doc, amountToHindiWords(estimated), innerX + 8, y + 52, { width: innerW - 16, size: 8 })
       } else {
-        textHindi(doc, 'नकद राशि अंकित नहीं', innerX + 8, y + 32, { size: 9, color: secondary })
+        textHindi(doc, 'नकद राशि नहीं', innerX + 8, y + 32, { size: 9, color: secondary })
       }
       y += boxH + 10
 
       if (receipt.notes) {
-        textHindi(doc, 'टिप्पणी', innerX, y, { size: 8, bold: true, color: secondary })
+        textHindi(doc, 'टिप्पणी', innerX, y, { size: 8, bold: false, color: secondary })
         y += 12
-        drawLeftRuns(doc, String(receipt.notes), innerX, y, { width: innerW, size: 8 })
+        if (hasDevanagari(receipt.notes)) {
+          textHindi(doc, String(receipt.notes), innerX, y, { width: innerW, size: 8, bold: false })
+        } else {
+          textLatin(doc, String(receipt.notes), innerX, y, { width: innerW, size: 8 })
+        }
         y += 18
       }
 
