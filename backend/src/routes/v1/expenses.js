@@ -518,7 +518,7 @@ router.post('/', upload.single('attachment'), async (req, res, next) => {
     // Current balance = opening + donations (<= date) - expenses (<= date)
     const asOf = new Date(data.expense_date)
 
-    const [donationsCash, donationsBank, expensesCash, expensesBank] = await Promise.all([
+    const [donationsCash, donationsBank, expensesCash, expensesBank, trusteeCash, trusteeBank] = await Promise.all([
       prisma.donation.aggregate({
         where: { trust_id: req.trustId, is_deleted: false, payment_mode: 'CASH', donation_date: { lte: asOf } },
         _sum: { amount: true },
@@ -540,13 +540,37 @@ router.post('/', upload.single('attachment'), async (req, res, next) => {
         where: { trust_id: req.trustId, payment_channel: 'BANK', expense_date: { lte: asOf } },
         _sum: { amount: true },
       }),
+      prisma.trusteeContribution.aggregate({
+        where: {
+          trustee: { trust_id: req.trustId },
+          contribution_date: { lte: asOf },
+          OR: [{ payment_mode: 'CASH' }, { payment_mode: null }],
+        },
+        _sum: { amount: true },
+      }),
+      prisma.trusteeContribution.aggregate({
+        where: {
+          trustee: { trust_id: req.trustId },
+          contribution_date: { lte: asOf },
+          payment_mode: { notIn: ['CASH'] },
+        },
+        _sum: { amount: true },
+      }),
     ])
 
     const openingCash = Number(trust?.opening_cash_balance || 0)
     const openingBank = Number(trust?.opening_bank_balance || 0)
 
-    const cashBalance = openingCash + Number(donationsCash._sum.amount || 0) - Number(expensesCash._sum.amount || 0)
-    const bankBalance = openingBank + Number(donationsBank._sum.amount || 0) - Number(expensesBank._sum.amount || 0)
+    const cashBalance =
+      openingCash +
+      Number(donationsCash._sum.amount || 0) +
+      Number(trusteeCash._sum.amount || 0) -
+      Number(expensesCash._sum.amount || 0)
+    const bankBalance =
+      openingBank +
+      Number(donationsBank._sum.amount || 0) +
+      Number(trusteeBank._sum.amount || 0) -
+      Number(expensesBank._sum.amount || 0)
 
     const projectedBalance =
       payment_channel === 'CASH' ? cashBalance - data.amount : bankBalance - data.amount

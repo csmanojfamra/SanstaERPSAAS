@@ -11,7 +11,7 @@ import InKindLinesEditor, {
   emptyInKindLine,
   mapInKindLinesForApi,
 } from '@/components/inkind/InKindLinesEditor'
-import { useStockItems, useCreateInKindReceipt } from '@/hooks/useInKind'
+import { useStockItems, useCreateInKindReceipt, downloadInKindReceipt } from '@/hooks/useInKind'
 import { todayISO } from '@/utils/formatters'
 import { getApiErrorMessage } from '@/lib/api'
 import { toast } from '@/hooks/use-toast'
@@ -58,6 +58,13 @@ export default function NewInKindReceipt() {
         lines: payloadLines,
       })
       toast({ title: 'In-kind receipt saved', description: data.receipt?.receipt_number })
+      if (data.receipt?.id) {
+        try {
+          await downloadInKindReceipt(data.receipt.id, data.receipt.receipt_number)
+        } catch (pdfErr) {
+          toast({ title: 'Receipt saved, PDF download failed', description: pdfErr.message, variant: 'destructive' })
+        }
+      }
       navigate('/inkind')
     } catch (err) {
       toast({ title: 'Could not save receipt', description: getApiErrorMessage(err), variant: 'destructive' })

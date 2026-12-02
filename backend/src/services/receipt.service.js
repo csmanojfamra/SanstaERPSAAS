@@ -414,4 +414,238 @@ async function generateReceiptBuffer(donation, trust) {
   })
 }
 
-module.exports = { generateReceiptBuffer, fontsAvailable: FONTS_AVAILABLE }
+function drawLeftRuns(doc, text, x, y, opts = {}) {
+  const size = opts.size || 8
+  const maxRight = x + (opts.width || 400)
+  let cursor = x
+  for (const run of scriptRuns(text).filter((run) => run.text.length)) {
+    if (run.hindi) useHindi(doc, opts.bold)
+    else useLatin(doc, opts.bold)
+    doc.fillColor(opts.color || COLORS.black).fontSize(size)
+    const w = doc.widthOfString(run.text)
+    if (cursor + w > maxRight + 1) break
+    doc.text(run.text, cursor, y, { lineBreak: false })
+    cursor += w
+  }
+}
+
+function qtyLabel(value) {
+  const n = Number(value)
+  if (!Number.isFinite(n)) return '—'
+  return n.toLocaleString('en-IN', { maximumFractionDigits: 3 })
+}
+
+async function generateInKindReceiptBuffer(receipt, trust) {
+  return new Promise((resolve, reject) => {
+    try {
+      const primary = trust.primary_color || COLORS.saffron
+      const secondary = trust.secondary_color || COLORS.maroon
+      const doc = new PDFDocument({ size: 'A4', margins: { top: 0, bottom: 0, left: 0, right: 0 } })
+      const buffers = []
+      doc.on('data', (b) => buffers.push(b))
+      doc.on('end', () => resolve(Buffer.concat(buffers)))
+      doc.on('error', reject)
+      registerFonts(doc)
+
+      const pageW = doc.page.width
+      const m = 28
+      const innerX = m
+      const innerW = pageW - 2 * m
+      let y = 36
+
+      const paintPage = () => {
+        doc.rect(0, 0, pageW, doc.page.height).fill(COLORS.cream)
+      }
+      paintPage()
+
+      textHindi(doc, 'ॐ', innerX, y, { align: 'center', width: innerW, size: 18, color: primary, bold: true })
+      y += 24
+
+      const nameHi = String(trust.name_hindi || '').trim()
+      if (nameHi && hasDevanagari(nameHi)) {
+        drawCenteredRuns(doc, nameHi, innerX, y, { width: innerW, size: 14, color: secondary })
+        y += 20
+      }
+      if (trust.name) {
+        textLatin(doc, trust.name, innerX, y, { align: 'center', width: innerW, size: 10, bold: true })
+        y += 14
+      }
+      if (trust.address) {
+        textLatin(doc, trust.address, innerX, y, { align: 'center', width: innerW, size: 8 })
+        y += 12
+      }
+      const metaParts = []
+      if (trust.phone) metaParts.push(`Phone: ${trust.phone}`)
+      if (trust.reg_number) metaParts.push(`Reg. No.: ${trust.reg_number}`)
+      if (trust.pan_number) metaParts.push(`PAN: ${trust.pan_number}`)
+      if (metaParts.length) {
+        textLatin(doc, metaParts.join('   |   '), innerX, y, { align: 'center', width: innerW, size: 8 })
+        y += 14
+      }
+
+      const titleH = 40
+      doc.rect(innerX, y, innerW, titleH).fill(secondary)
+      textHindi(doc, 'वस्तु दान रसीद', innerX, y + 6, {
+        align: 'center',
+        width: innerW,
+        size: 13,
+        color: '#FFFFFF',
+        bold: true,
+      })
+      textLatin(doc, 'IN-KIND DONATION RECEIPT', innerX, y + 24, {
+        align: 'center',
+        width: innerW,
+        size: 10,
+        color: '#FFFFFF',
+        bold: true,
+      })
+      y += titleH + 8
+
+      textHindi(doc, 'यह नकद रसीद नहीं है। वस्तु दान स्टॉक में दर्ज होता है, रोकड़ बही में नहीं।', innerX, y, {
+        width: innerW,
+        size: 8,
+        color: secondary,
+      })
+      y += 12
+      textLatin(doc, 'This is not a cash receipt. Goods are received into stock and are not entered in the cash book.', innerX, y, {
+        width: innerW,
+        size: 8,
+      })
+      y += 16
+
+      const receiptRowH = 22
+      doc.rect(innerX, y, innerW, receiptRowH).lineWidth(0.5).strokeColor(secondary).stroke()
+      doc.moveTo(innerX + innerW / 2, y).lineTo(innerX + innerW / 2, y + receiptRowH).stroke()
+      textLatin(doc, `Receipt No.: ${receipt.receipt_number}`, innerX + 8, y + 6, {
+        width: innerW / 2 - 16,
+        bold: true,
+        color: secondary,
+      })
+      textLatin(doc, `Date: ${formatDate(receipt.receipt_date)}`, innerX + innerW / 2 + 8, y + 6, {
+        width: innerW / 2 - 16,
+        bold: true,
+        color: secondary,
+      })
+      y += receiptRowH + 10
+
+      textHindi(doc, 'दाता से वस्तु के रूप में दान प्राप्त हुआ।', innerX, y, { width: innerW, size: 8 })
+      y += 12
+      textLatin(doc, 'Received in kind from:', innerX, y, { width: innerW, size: 8 })
+      y += 14
+
+      y = drawTableRow(doc, innerX, y, innerW, 'दाता का नाम', receipt.donor_name, 130)
+      y = drawTableRow(doc, innerX, y, innerW, 'मोबाइल', receipt.donor_mobile || '—', 130)
+      y = drawTableRow(doc, innerX, y, innerW, 'शहर', receipt.donor_city || '—', 130)
+      y += 12
+
+      textHindi(doc, 'प्राप्त वस्तुएँ', innerX, y, { size: 9, bold: true, color: secondary })
+      y += 12
+      textLatin(doc, 'Items received', innerX, y, { size: 8, bold: true, color: secondary })
+      y += 14
+
+      const cols = [
+        { key: 'item', labelHi: 'वस्तु', labelEn: 'Item', w: 150 },
+        { key: 'qty', labelHi: 'मात्रा', labelEn: 'Qty', w: 70 },
+        { key: 'weight', labelHi: 'वजन', labelEn: 'Weight', w: 70 },
+        { key: 'detail', labelHi: 'विवरण', labelEn: 'Details', w: 145 },
+        { key: 'value', labelHi: 'मूल्य', labelEn: 'Est. value', w: innerW - 435 },
+      ]
+
+      const drawItemHeader = () => {
+        const h = 28
+        doc.rect(innerX, y, innerW, h).fill(secondary)
+        let x = innerX
+        for (const col of cols) {
+          textHindi(doc, col.labelHi, x + 4, y + 3, { width: col.w - 8, size: 7, color: '#FFFFFF' })
+          textLatin(doc, col.labelEn, x + 4, y + 15, { width: col.w - 8, size: 7, color: '#FFFFFF', bold: true })
+          x += col.w
+        }
+        y += h
+      }
+      drawItemHeader()
+
+      const lines = receipt.lines || []
+      for (const line of lines) {
+        if (y > 740) {
+          doc.addPage()
+          paintPage()
+          y = 36
+          drawItemHeader()
+        }
+        const rowH = 22
+        doc.rect(innerX, y, innerW, rowH).lineWidth(0.4).strokeColor(secondary).stroke()
+        const weight =
+          line.weight != null && line.weight !== ''
+            ? `${qtyLabel(line.weight)} ${line.weight_unit || ''}`.trim()
+            : '—'
+        const cells = [
+          line.stock_item?.name || '—',
+          `${qtyLabel(line.quantity)} ${line.stock_item?.unit || ''}`.trim(),
+          weight,
+          line.description || '—',
+          line.estimated_value != null && line.estimated_value !== ''
+            ? `Rs. ${formatIndianNumber(Number(line.estimated_value))}`
+            : '—',
+        ]
+        let x = innerX
+        cells.forEach((value, index) => {
+          drawLeftRuns(doc, String(value), x + 4, y + 6, { width: cols[index].w - 8, size: 8 })
+          x += cols[index].w
+        })
+        y += rowH
+      }
+
+      y += 12
+      const estimated = receipt.estimated_value != null && receipt.estimated_value !== '' ? Number(receipt.estimated_value) : null
+      const boxH = estimated > 0 ? 72 : 48
+      if (y + boxH > 760) {
+        doc.addPage()
+        paintPage()
+        y = 36
+      }
+      doc.rect(innerX, y, innerW, boxH).lineWidth(1.2).strokeColor(primary).stroke()
+      textHindi(doc, 'अनुमानित मूल्य', innerX + 8, y + 6, { color: secondary, bold: true, size: 8 })
+      textLatin(doc, 'Estimated value (not cash received)', innerX + 8, y + 18, { color: secondary, size: 8 })
+      if (estimated > 0) {
+        textLatin(doc, `Rs. ${formatIndianNumber(estimated)}/-`, innerX + 8, y + 32, { size: 14, bold: true, color: primary })
+        textHindi(doc, amountToHindiWords(estimated), innerX + 8, y + 52, { width: innerW - 16, size: 8 })
+      } else {
+        textHindi(doc, 'नकद राशि अंकित नहीं', innerX + 8, y + 32, { size: 9, color: secondary })
+      }
+      y += boxH + 10
+
+      if (receipt.notes) {
+        textHindi(doc, 'टिप्पणी', innerX, y, { size: 8, bold: true, color: secondary })
+        y += 12
+        drawLeftRuns(doc, String(receipt.notes), innerX, y, { width: innerW, size: 8 })
+        y += 18
+      }
+
+      textHindi(doc, 'यह रसीद केवल वस्तु दान की स्वीकृति है। नकद राशि प्राप्त नहीं हुई।', innerX, y, {
+        width: innerW,
+        size: 8,
+      })
+      y += 12
+      textLatin(doc, 'This receipt only acknowledges goods received in kind. No cash was received.', innerX, y, {
+        width: innerW,
+        size: 8,
+      })
+      y += 28
+
+      const signW = (innerW - 24) / 2
+      textLatin(doc, 'Received by', innerX, y, { width: signW, size: 8 })
+      textHindi(doc, 'प्राप्तकर्ता', innerX, y + 12, { width: signW, size: 8 })
+      textLatin(doc, 'Authorised signatory', innerX + signW + 24, y, { width: signW, size: 8 })
+      textHindi(doc, 'अधिकृत हस्ताक्षर', innerX + signW + 24, y + 12, { width: signW, size: 8 })
+      y += 36
+      doc.moveTo(innerX, y).lineTo(innerX + signW, y).strokeColor(secondary).stroke()
+      doc.moveTo(innerX + signW + 24, y).lineTo(innerX + innerW, y).stroke()
+
+      doc.end()
+    } catch (err) {
+      reject(err)
+    }
+  })
+}
+
+module.exports = { generateReceiptBuffer, generateInKindReceiptBuffer, fontsAvailable: FONTS_AVAILABLE }

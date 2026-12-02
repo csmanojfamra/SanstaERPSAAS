@@ -5,6 +5,7 @@ const { validate, parseQueryDateParam } = require('../../utils/validators')
 const { createAuditLog } = require('../../services/audit.service')
 const { getAuditContext } = require('../../utils/auditContext')
 const { generateInKindReceiptNumber } = require('../../services/inkindReceiptNumber.service')
+const { generateInKindReceiptBuffer } = require('../../services/receipt.service')
 const { getStockBalance, getBalancesForTrust } = require('../../services/stock.service')
 const { upsertDonor } = require('../../services/donor.service')
 
@@ -183,6 +184,26 @@ router.get('/receipts', async (req, res, next) => {
       receipts,
       pagination: { page, limit, total, total_pages: Math.ceil(total / limit) },
     })
+  } catch (err) {
+    next(err)
+  }
+})
+
+// GET /api/v1/inkind/receipts/:id/pdf
+router.get('/receipts/:id/pdf', async (req, res, next) => {
+  try {
+    const receipt = await prisma.inKindReceipt.findFirst({
+      where: { id: req.params.id, trust_id: req.trustId, is_deleted: false },
+      include: { lines: { include: { stock_item: true } } },
+    })
+    if (!receipt) {
+      return res.status(404).json({ success: false, message: 'In-kind receipt not found' })
+    }
+    const buffer = await generateInKindReceiptBuffer(receipt, req.trust)
+    const filename = `${String(receipt.receipt_number).replace(/\//g, '-')}.pdf`
+    res.setHeader('Content-Type', 'application/pdf')
+    res.setHeader('Content-Disposition', `inline; filename="${filename}"`)
+    res.send(buffer)
   } catch (err) {
     next(err)
   }
@@ -404,7 +425,21 @@ router.get('/movements', async (req, res, next) => {
         skip,
         take: limit,
         orderBy: [{ movement_date: 'desc' }, { created_at: 'desc' }],
-        include: { stock_item: { select: { name: true, unit: true } } },
+        include: {
+          stock_item: { select: { id: true, name: true, unit: true, category: true } },
+          inkind_receipt: {
+            select: {
+              id: true,
+              receipt_number: true,
+              donor_name: true,
+              donor_mobile: true,
+              donor_city: true,
+              receipt_date: true,
+              notes: true,
+              estimated_value: true,
+            },
+          },
+        },
       }),
     ])
     res.json({

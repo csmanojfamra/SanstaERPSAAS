@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { Package, Plus, ArrowDownCircle } from 'lucide-react'
+import { Package, Plus, ArrowDownCircle, FileDown } from 'lucide-react'
 import PageHeader from '@/components/layout/PageHeader'
 import FilterToolbar from '@/components/common/FilterToolbar'
 import CompactStatCard from '@/components/common/CompactStatCard'
@@ -14,7 +14,15 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { useStockItems, useCreateStockItem, useUtiliseStock, useInKindReceipts, useStockMovements } from '@/hooks/useInKind'
+import {
+  useStockItems,
+  useCreateStockItem,
+  useUtiliseStock,
+  useInKindReceipts,
+  useInKindReceipt,
+  useStockMovements,
+  downloadInKindReceipt,
+} from '@/hooks/useInKind'
 import { formatCurrency, todayISO } from '@/utils/formatters'
 import { getApiErrorMessage } from '@/lib/api'
 import { toast } from '@/hooks/use-toast'
@@ -30,6 +38,13 @@ export default function InKindStock() {
 
   const [itemOpen, setItemOpen] = useState(false)
   const [utiliseOpen, setUtiliseOpen] = useState(false)
+  const [selectedItem, setSelectedItem] = useState(null)
+  const [receiptId, setReceiptId] = useState(null)
+  const { data: itemMoves } = useStockMovements(
+    { page: 1, limit: 50, stock_item_id: selectedItem?.id },
+    { enabled: Boolean(selectedItem?.id) }
+  )
+  const { data: openReceipt, isLoading: receiptLoading } = useInKindReceipt(receiptId)
   const [itemForm, setItemForm] = useState({ name: '', unit: 'pcs', category: '', notes: '' })
   const [utiliseForm, setUtiliseForm] = useState({
     stock_item_id: '',
@@ -39,6 +54,7 @@ export default function InKindStock() {
   })
 
   const items = itemsData?.items || []
+  const openItem = selectedItem ? items.find((i) => i.id === selectedItem.id) || selectedItem : null
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
     if (!q) return items
@@ -74,6 +90,16 @@ export default function InKindStock() {
     }
   }
 
+  const openUtilise = (item) => {
+    setUtiliseForm({
+      stock_item_id: item?.id || '',
+      quantity: '',
+      movement_date: todayISO(),
+      reason: '',
+    })
+    setUtiliseOpen(true)
+  }
+
   const submitUtilise = async (e) => {
     e.preventDefault()
     try {
@@ -89,27 +115,34 @@ export default function InKindStock() {
     }
   }
 
+  const openReceiptPdf = async (receipt) => {
+    try {
+      await downloadInKindReceipt(receipt.id, receipt.receipt_number)
+    } catch (err) {
+      toast({ title: 'Could not download receipt', description: err.message, variant: 'destructive' })
+    }
+  }
+
   return (
     <div className="space-y-4">
       <PageHeader
         title="In-Kind Stock"
-        description="Receive goods (gold, clothes, materials), track stock, and record utilisation."
-        actions={
-          <div className="flex flex-wrap gap-2">
-            <Button variant="outline" onClick={() => setUtiliseOpen(true)}>
-              <ArrowDownCircle className="mr-1 h-4 w-4" /> Record utilisation
-            </Button>
-            <Button variant="outline" onClick={() => setItemOpen(true)}>
-              <Plus className="mr-1 h-4 w-4" /> Add item
-            </Button>
-            <Button asChild>
-              <Link to="/inkind/receipts/new">
-                <Plus className="mr-1 h-4 w-4" /> New in-kind receipt
-              </Link>
-            </Button>
-          </div>
-        }
+        description="Receive goods (gold, clothes, materials), track stock, and record utilisation. Click a row for donor and stock details."
       />
+
+      <div className="flex flex-wrap gap-2">
+        <Button variant="outline" onClick={() => openUtilise()}>
+          <ArrowDownCircle className="mr-1 h-4 w-4" /> Record utilisation
+        </Button>
+        <Button variant="outline" onClick={() => setItemOpen(true)}>
+          <Plus className="mr-1 h-4 w-4" /> Add item
+        </Button>
+        <Button asChild>
+          <Link to="/inkind/receipts/new">
+            <Plus className="mr-1 h-4 w-4" /> New in-kind receipt
+          </Link>
+        </Button>
+      </div>
 
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <CompactStatCard label="Active SKUs" value={totals.skus} />
@@ -149,17 +182,36 @@ export default function InKindStock() {
                   <TableHead className="text-right">In</TableHead>
                   <TableHead className="text-right">Utilised</TableHead>
                   <TableHead className="text-right">Balance</TableHead>
+                  <TableHead className="text-right">Action</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {filtered.map((item) => (
-                  <TableRow key={item.id} className={!item.is_active ? 'opacity-50' : undefined}>
+                  <TableRow
+                    key={item.id}
+                    className={!item.is_active ? 'cursor-pointer opacity-50' : 'cursor-pointer'}
+                    onClick={() => setSelectedItem(item)}
+                  >
                     <TableCell className="font-medium">{item.name}</TableCell>
                     <TableCell>{item.unit}</TableCell>
                     <TableCell>{item.category || '—'}</TableCell>
                     <TableCell className="text-right">{Number(item.stock?.inbound || 0)}</TableCell>
                     <TableCell className="text-right">{Number(item.stock?.utilised || 0)}</TableCell>
                     <TableCell className="text-right font-semibold">{Number(item.stock?.balance || 0)}</TableCell>
+                    <TableCell className="text-right">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={!item.is_active || Number(item.stock?.balance || 0) <= 0}
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          openUtilise(item)
+                        }}
+                      >
+                        Utilise
+                      </Button>
+                    </TableCell>
                   </TableRow>
                 ))}
               </TableBody>
@@ -178,7 +230,12 @@ export default function InKindStock() {
               <p className="text-muted-foreground">No receipts yet.</p>
             ) : (
               (receiptsData?.receipts || []).map((r) => (
-                <div key={r.id} className="flex items-center justify-between border-b py-2 last:border-0">
+                <button
+                  key={r.id}
+                  type="button"
+                  className="flex w-full items-center justify-between border-b py-2 text-left last:border-0 hover:bg-muted/40"
+                  onClick={() => setReceiptId(r.id)}
+                >
                   <div>
                     <p className="font-medium">{r.receipt_number}</p>
                     <p className="text-xs text-muted-foreground">
@@ -196,7 +253,7 @@ export default function InKindStock() {
                           .join(', ')}`
                       : ''}
                   </p>
-                </div>
+                </button>
               ))
             )}
           </CardContent>
@@ -210,14 +267,22 @@ export default function InKindStock() {
               <p className="text-muted-foreground">No utilisation recorded.</p>
             ) : (
               (movementsData?.movements || []).map((m) => (
-                <div key={m.id} className="border-b py-2 last:border-0">
+                <button
+                  key={m.id}
+                  type="button"
+                  className="w-full border-b py-2 text-left last:border-0 hover:bg-muted/40"
+                  onClick={() => {
+                    const item = items.find((i) => i.id === m.stock_item?.id)
+                    if (item) setSelectedItem(item)
+                  }}
+                >
                   <p className="font-medium">
                     {m.quantity} {m.stock_item?.unit} · {m.stock_item?.name}
                   </p>
                   <p className="text-xs text-muted-foreground">
                     {m.reason} · {new Date(m.movement_date).toLocaleDateString('en-IN')}
                   </p>
-                </div>
+                </button>
               ))
             )}
           </CardContent>
@@ -294,6 +359,142 @@ export default function InKindStock() {
               <Button type="submit" disabled={utilise.isPending || !utiliseForm.stock_item_id}>Save</Button>
             </DialogFooter>
           </form>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={Boolean(openItem)} onOpenChange={(open) => { if (!open) setSelectedItem(null) }}>
+        <DialogContent className="max-w-2xl">
+          <DialogHeader>
+            <DialogTitle>{openItem?.name}</DialogTitle>
+          </DialogHeader>
+          {openItem ? (
+            <div className="space-y-4 text-sm">
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                <div>
+                  <p className="text-xs text-muted-foreground">Unit</p>
+                  <p className="font-medium">{openItem.unit}</p>
+                </div>
+                <div>
+                  <p className="text-xs text-muted-foreground">Category</p>
+                  <p className="font-medium">{openItem.category || '—'}</p>
+                </div>
+                <div>
+                  <p className="text-xs text-muted-foreground">On hand</p>
+                  <p className="font-medium">{Number(openItem.stock?.balance || 0)} {openItem.unit}</p>
+                </div>
+                <div>
+                  <p className="text-xs text-muted-foreground">Utilised</p>
+                  <p className="font-medium">{Number(openItem.stock?.utilised || 0)} {openItem.unit}</p>
+                </div>
+              </div>
+              {openItem.notes ? <p className="text-muted-foreground">{openItem.notes}</p> : null}
+              <Button type="button" variant="outline" onClick={() => openUtilise(openItem)} disabled={Number(openItem.stock?.balance || 0) <= 0}>
+                <ArrowDownCircle className="mr-1 h-4 w-4" /> Record utilisation
+              </Button>
+              <div>
+                <p className="mb-2 font-medium">Receipts and use of this item</p>
+                {(itemMoves?.movements || []).length === 0 ? (
+                  <p className="text-muted-foreground">No movements yet.</p>
+                ) : (
+                  <div className="space-y-2">
+                    {(itemMoves?.movements || []).map((m) => (
+                      <div key={m.id} className="rounded-md border px-3 py-2">
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <p className="font-medium">
+                              {m.movement_type === 'IN' ? 'Received' : 'Utilised'} · {Number(m.quantity)} {openItem.unit}
+                            </p>
+                            <p className="text-xs text-muted-foreground">
+                              {m.reason || '—'} · {new Date(m.movement_date).toLocaleDateString('en-IN')}
+                            </p>
+                          </div>
+                          {m.inkind_receipt ? (
+                            <Button type="button" size="sm" variant="outline" onClick={() => setReceiptId(m.inkind_receipt.id)}>
+                              Donor
+                            </Button>
+                          ) : null}
+                        </div>
+                        {m.inkind_receipt ? (
+                          <p className="mt-1 text-xs">
+                            {m.inkind_receipt.donor_name}
+                            {m.inkind_receipt.donor_mobile ? ` · ${m.inkind_receipt.donor_mobile}` : ''}
+                            {m.inkind_receipt.donor_city ? ` · ${m.inkind_receipt.donor_city}` : ''}
+                            {' · '}{m.inkind_receipt.receipt_number}
+                          </p>
+                        ) : null}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          ) : null}
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={Boolean(receiptId)} onOpenChange={(open) => { if (!open) setReceiptId(null) }}>
+        <DialogContent className="max-w-2xl">
+          <DialogHeader>
+            <DialogTitle>{openReceipt?.receipt_number || 'In-kind receipt'}</DialogTitle>
+          </DialogHeader>
+          {receiptLoading ? (
+            <p className="text-sm text-muted-foreground">Loading receipt…</p>
+          ) : openReceipt ? (
+            <div className="space-y-3 text-sm">
+              <div className="grid gap-2 sm:grid-cols-2">
+                <div>
+                  <p className="text-xs text-muted-foreground">Donor</p>
+                  <p className="font-medium">{openReceipt.donor_name}</p>
+                </div>
+                <div>
+                  <p className="text-xs text-muted-foreground">Mobile</p>
+                  <p className="font-medium">{openReceipt.donor_mobile || '—'}</p>
+                </div>
+                <div>
+                  <p className="text-xs text-muted-foreground">City</p>
+                  <p className="font-medium">{openReceipt.donor_city || '—'}</p>
+                </div>
+                <div>
+                  <p className="text-xs text-muted-foreground">Date</p>
+                  <p className="font-medium">{new Date(openReceipt.receipt_date).toLocaleDateString('en-IN')}</p>
+                </div>
+                <div>
+                  <p className="text-xs text-muted-foreground">Estimated value</p>
+                  <p className="font-medium">
+                    {openReceipt.estimated_value != null ? formatCurrency(openReceipt.estimated_value) : 'Not valued in cash'}
+                  </p>
+                </div>
+              </div>
+              {openReceipt.notes ? <p className="text-muted-foreground">{openReceipt.notes}</p> : null}
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Item</TableHead>
+                    <TableHead className="text-right">Qty</TableHead>
+                    <TableHead>Weight</TableHead>
+                    <TableHead>Details</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {(openReceipt.lines || []).map((line) => (
+                    <TableRow key={line.id}>
+                      <TableCell>{line.stock_item?.name || '—'}</TableCell>
+                      <TableCell className="text-right">{Number(line.quantity)} {line.stock_item?.unit || ''}</TableCell>
+                      <TableCell>{line.weight != null ? `${Number(line.weight)} ${line.weight_unit || ''}` : '—'}</TableCell>
+                      <TableCell>{line.description || '—'}</TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+              <DialogFooter>
+                <Button type="button" variant="outline" onClick={() => openReceiptPdf(openReceipt)}>
+                  <FileDown className="mr-1 h-4 w-4" /> Download receipt
+                </Button>
+              </DialogFooter>
+            </div>
+          ) : (
+            <p className="text-sm text-muted-foreground">Receipt not found.</p>
+          )}
         </DialogContent>
       </Dialog>
     </div>

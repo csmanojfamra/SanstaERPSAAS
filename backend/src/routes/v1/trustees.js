@@ -4,6 +4,7 @@ const { trusteeSchema, contributionSchema, validate } = require('../../utils/val
 const logger = require('../../utils/logger')
 const { createAuditLog } = require('../../services/audit.service')
 const { getAuditContext } = require('../../utils/auditContext')
+const { postTrusteeJournal, reverseTrusteeJournal } = require('../../services/accounting.service')
 
 async function findTrusteeForTrust(trustId, trusteeId, activeOnly = true) {
   return prisma.trustee.findFirst({
@@ -377,6 +378,12 @@ router.post('/:id/contributions', async (req, res, next) => {
       },
     })
 
+    try {
+      await postTrusteeJournal(contribution, trustee, req.user?.username || 'OPERATOR')
+    } catch (accErr) {
+      logger.error('Trustee contribution journal failed', { error: accErr.message, id: contribution.id })
+    }
+
     logger.info('Trustee contribution recorded', {
       trustee_id: req.params.id,
       amount: data.amount,
@@ -428,6 +435,15 @@ router.delete('/:trusteeId/contributions/:contributionId', async (req, res, next
         message: 'Contribution not found',
         code: 'NOT_FOUND',
       })
+    }
+
+    const trustee = await prisma.trustee.findFirst({
+      where: { id: req.params.trusteeId, trust_id: req.trustId },
+    })
+    try {
+      await reverseTrusteeJournal(contribution, trustee, req.user?.username || 'ADMIN')
+    } catch (accErr) {
+      logger.error('Trustee contribution reversal failed', { error: accErr.message, id: contribution.id })
     }
 
     await prisma.trusteeContribution.delete({

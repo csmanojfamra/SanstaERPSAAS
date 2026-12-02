@@ -12,7 +12,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { Card, CardContent } from '@/components/ui/card'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { useCreateDonation } from '@/hooks/useDonations'
-import { useStockItems, useCreateInKindReceipt } from '@/hooks/useInKind'
+import { useStockItems, useCreateInKindReceipt, downloadInKindReceipt } from '@/hooks/useInKind'
 import {
   useCommitmentMembers,
   useEnrollMember,
@@ -258,6 +258,13 @@ export default function NewDonation() {
         lines: payloadLines,
       })
       toast({ title: 'In-kind receipt saved', description: data.receipt?.receipt_number })
+      if (data.receipt?.id) {
+        try {
+          await downloadInKindReceipt(data.receipt.id, data.receipt.receipt_number)
+        } catch (pdfErr) {
+          toast({ title: 'Receipt saved, PDF download failed', description: pdfErr.message, variant: 'destructive' })
+        }
+      }
       navigate('/inkind')
     } catch (err) {
       toast({ title: 'Could not save in-kind receipt', description: getApiErrorMessage(err), variant: 'destructive' })

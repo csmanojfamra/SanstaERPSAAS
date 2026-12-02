@@ -21,10 +21,28 @@ function formatBalanceWithSide(value) {
 
 function entryDebitCredit(entry) {
   const amt = Math.abs(Number(entry.amount) || 0)
-  if (entry.kind === 'DONATION') {
+  if (entry.kind === 'DONATION' || entry.kind === 'TRUSTEE') {
     return { debit: amt, credit: 0 }
   }
   return { debit: 0, credit: amt }
+}
+
+function typeLabel(kind) {
+  if (kind === 'DONATION') return 'Donation'
+  if (kind === 'TRUSTEE') return 'Trustee contribution'
+  return 'Expense'
+}
+
+function trusteeWhere(trustId, channel, dateFilter) {
+  const mode =
+    channel === 'CASH'
+      ? { OR: [{ payment_mode: 'CASH' }, { payment_mode: null }] }
+      : { payment_mode: { notIn: ['CASH'] } }
+  return {
+    trustee: { trust_id: trustId },
+    ...mode,
+    ...dateFilter,
+  }
 }
 
 function enrichLedgerRows(ledger) {
@@ -36,7 +54,7 @@ function enrichLedgerRows(ledger) {
       ...row,
       debit,
       credit,
-      type_label: row.kind === 'DONATION' ? 'Donation' : 'Expense',
+      type_label: typeLabel(row.kind),
     }
   })
 
@@ -84,7 +102,7 @@ async function computeChannelLedger({ trustId, channel, dateFrom, dateTo }) {
       expense_date: { lt: dateFrom },
     }
 
-    const [donAdj, expAdj] = await Promise.all([
+    const [donAdj, expAdj, trusteeAdj] = await Promise.all([
       prisma.donation.aggregate({
         where: openingAdjustWhereDonations,
         _sum: { amount: true },
@@ -93,9 +111,13 @@ async function computeChannelLedger({ trustId, channel, dateFrom, dateTo }) {
         where: openingAdjustWhereExpenses,
         _sum: { amount: true },
       }),
+      prisma.trusteeContribution.aggregate({
+        where: trusteeWhere(trustId, channel, { contribution_date: { lt: dateFrom } }),
+        _sum: { amount: true },
+      }),
     ])
 
-    opening = baseOpening + Number(donAdj._sum.amount || 0) - Number(expAdj._sum.amount || 0)
+    opening = baseOpening + Number(donAdj._sum.amount || 0) + Number(trusteeAdj._sum.amount || 0) - Number(expAdj._sum.amount || 0)
   }
 
   const donationWhere = {
@@ -112,7 +134,7 @@ async function computeChannelLedger({ trustId, channel, dateFrom, dateTo }) {
     ...buildDateRange('expense_date', dateFrom, dateTo),
   }
 
-  const [donations, expenses] = await Promise.all([
+  const [donations, expenses, trusteeContributions] = await Promise.all([
     prisma.donation.findMany({
       where: donationWhere,
       select: {
@@ -145,6 +167,18 @@ async function computeChannelLedger({ trustId, channel, dateFrom, dateTo }) {
       },
       orderBy: [{ expense_date: 'asc' }, { created_at: 'asc' }],
     }),
+    prisma.trusteeContribution.findMany({
+      where: trusteeWhere(trustId, channel, buildDateRange('contribution_date', dateFrom, dateTo)),
+      select: {
+        id: true,
+        amount: true,
+        contribution_date: true,
+        remarks: true,
+        created_at: true,
+        trustee: { select: { name: true, role: true } },
+      },
+      orderBy: [{ contribution_date: 'asc' }, { created_at: 'asc' }],
+    }),
   ])
 
   const items = [
@@ -160,6 +194,19 @@ async function computeChannelLedger({ trustId, channel, dateFrom, dateTo }) {
       narration: d.notes || '',
       createdBy: d.created_by_user?.name || d.created_by_user?.username || '',
       id: d.id,
+    })),
+    ...trusteeContributions.map((row) => ({
+      kind: 'TRUSTEE',
+      channel,
+      date: row.contribution_date,
+      createdAt: row.created_at,
+      description: row.trustee?.name || 'Trustee',
+      meta: row.trustee?.role || 'Trustee',
+      amount: Number(row.amount),
+      ref: 'Trustee',
+      narration: row.remarks || '',
+      createdBy: '',
+      id: row.id,
     })),
     ...expenses.map((e) => ({
       kind: 'EXPENSE',

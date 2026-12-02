@@ -25,6 +25,7 @@ const DEFAULT_ACCOUNTS = [
   { code: '4003', name: 'Utsav & Festival Collections (उत्सव / मेला दान)', account_type: 'INCOME', normal_balance: 'CREDIT', is_system: false },
   { code: '4004', name: 'Bank Interest Received (बैंक ब्याज आय)', account_type: 'INCOME', normal_balance: 'CREDIT', is_system: true },
   { code: '4005', name: 'Membership Subscriptions (आजीवन / वार्षिक सदस्यता)', account_type: 'INCOME', normal_balance: 'CREDIT', is_system: false },
+  { code: '4006', name: 'Trustee Contributions (न्यासी अंशदान)', account_type: 'INCOME', normal_balance: 'CREDIT', is_system: true },
   { code: '4099', name: 'Miscellaneous Receipts (अन्य प्राप्तियां)', account_type: 'INCOME', normal_balance: 'CREDIT', is_system: false },
 
   // EXPENSES (5xxx)
@@ -691,6 +692,126 @@ async function postOpeningBalances(trustId, fy, createdBy = 'SYSTEM', tx = prism
 }
 
 /**
+ * Receipt voucher for money received from a trustee.
+ * Dr Cash or Bank, Cr Trustee Contributions.
+ */
+async function postTrusteeJournal(contribution, trustee, createdBy = 'SYSTEM', tx = prismaClient) {
+  const trustId = trustee?.trust_id
+  if (!contribution?.id || !trustId) return null
+
+  const existing = await tx.journalEntry.findFirst({
+    where: {
+      trust_id: trustId,
+      source_type: 'TRUSTEE_CONTRIBUTION',
+      source_id: contribution.id,
+      is_reversed: false,
+    },
+  })
+  if (existing) return existing
+
+  await ensureDefaultAccounts(trustId, tx)
+
+  const mode = String(contribution.payment_mode || 'CASH').toUpperCase()
+  const debitAccount = await tx.account.findUnique({
+    where: { trust_id_code: { trust_id: trustId, code: mode === 'CASH' ? '1001' : '1002' } },
+  })
+  const creditAccount = await tx.account.findUnique({
+    where: { trust_id_code: { trust_id: trustId, code: '4006' } },
+  })
+  if (!debitAccount || !creditAccount) {
+    logger.warn('Could not resolve accounts for trustee contribution', { contributionId: contribution.id })
+    return null
+  }
+
+  const amt = Number(contribution.amount)
+  const name = trustee.name || 'Trustee'
+  return createJournalEntry({
+    trustId,
+    entryDate: contribution.contribution_date || new Date(),
+    voucherType: 'RECEIPT',
+    narration: `Trustee contribution from ${name}`,
+    sourceType: 'TRUSTEE_CONTRIBUTION',
+    sourceId: contribution.id,
+    createdBy,
+    lines: [
+      {
+        account_id: debitAccount.id,
+        debit: amt,
+        credit: 0,
+        narration: `Received via ${mode}`,
+      },
+      {
+        account_id: creditAccount.id,
+        debit: 0,
+        credit: amt,
+        narration: `Contribution from ${name}`,
+      },
+    ],
+  }, tx)
+}
+
+async function reverseTrusteeJournal(contribution, trustee, createdBy = 'SYSTEM', tx = prismaClient) {
+  const trustId = trustee?.trust_id
+  if (!contribution?.id || !trustId) return null
+
+  const original = await tx.journalEntry.findFirst({
+    where: {
+      trust_id: trustId,
+      source_type: 'TRUSTEE_CONTRIBUTION',
+      source_id: contribution.id,
+      is_reversed: false,
+    },
+    include: { lines: true },
+  })
+  if (!original) return null
+
+  const reversal = await createJournalEntry({
+    trustId,
+    entryDate: new Date(),
+    voucherType: 'RECEIPT',
+    narration: `Reversal of trustee contribution from ${trustee.name || 'Trustee'}`,
+    sourceType: 'REVERSAL',
+    sourceId: original.id,
+    createdBy,
+    lines: original.lines.map((line) => ({
+      account_id: line.account_id,
+      debit: Number(line.credit),
+      credit: Number(line.debit),
+      narration: `Reversal of ${original.entry_number}`,
+    })),
+  }, tx)
+
+  await tx.journalEntry.update({
+    where: { id: original.id },
+    data: { is_reversed: true, reversed_by_id: reversal.id },
+  })
+  return reversal
+}
+
+async function ensureTrusteeJournals(trustId, createdBy = 'SYSTEM', tx = prismaClient) {
+  if (!trustId) return { posted: 0 }
+  const [posted, rows] = await Promise.all([
+    tx.journalEntry.findMany({
+      where: { trust_id: trustId, source_type: 'TRUSTEE_CONTRIBUTION', is_reversed: false },
+      select: { source_id: true },
+    }),
+    tx.trusteeContribution.findMany({
+      where: { trustee: { trust_id: trustId } },
+      include: { trustee: true },
+      orderBy: { contribution_date: 'asc' },
+    }),
+  ])
+  const postedIds = new Set(posted.map((row) => row.source_id))
+  let count = 0
+  for (const row of rows) {
+    if (postedIds.has(row.id)) continue
+    const entry = await postTrusteeJournal(row, row.trustee, createdBy, tx)
+    if (entry) count += 1
+  }
+  return { posted: count }
+}
+
+/**
  * Backfills double-entry journal entries for existing donations and expenses for current FY.
  */
 async function backfillCurrentFY(trustId, createdBy = 'ADMIN', tx = prismaClient) {
@@ -737,7 +858,9 @@ async function backfillCurrentFY(trustId, createdBy = 'ADMIN', tx = prismaClient
     if (posted) expensesPosted++
   }
 
-  return { fy, donationsPosted, expensesPosted }
+  const trusteePosted = await ensureTrusteeJournals(trustId, createdBy, tx)
+
+  return { fy, donationsPosted, expensesPosted, trusteePosted: trusteePosted.posted }
 }
 
 /**
@@ -745,6 +868,7 @@ async function backfillCurrentFY(trustId, createdBy = 'ADMIN', tx = prismaClient
  */
 async function getTrialBalance(trustId, { fromDate, toDate, fy } = {}, tx = prismaClient) {
   await ensureDefaultAccounts(trustId, tx)
+  await ensureTrusteeJournals(trustId, 'SYSTEM', tx)
 
   let dateFilter = {}
   if (fromDate || toDate) {
@@ -839,6 +963,7 @@ async function getTrialBalance(trustId, { fromDate, toDate, fy } = {}, tx = pris
  */
 async function getIncomeAndExpenditure(trustId, { fromDate, toDate, fy } = {}, tx = prismaClient) {
   await ensureDefaultAccounts(trustId, tx)
+  await ensureTrusteeJournals(trustId, 'SYSTEM', tx)
 
   let dateFilter = {}
   if (fromDate || toDate) {
@@ -928,6 +1053,7 @@ async function getIncomeAndExpenditure(trustId, { fromDate, toDate, fy } = {}, t
  */
 async function getStatementOfAffairs(trustId, { asOfDate, fy } = {}, tx = prismaClient) {
   await ensureDefaultAccounts(trustId, tx)
+  await ensureTrusteeJournals(trustId, 'SYSTEM', tx)
 
   let cutoffDate
   if (asOfDate) {
@@ -1152,6 +1278,9 @@ module.exports = {
   createJournalEntry,
   postDonationJournal,
   reverseDonationJournal,
+  postTrusteeJournal,
+  reverseTrusteeJournal,
+  ensureTrusteeJournals,
   postExpenseJournal,
   reverseExpenseJournal,
   postOpeningBalances,
