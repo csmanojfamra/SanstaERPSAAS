@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { Plus, Users, Building2, MessageCircle } from 'lucide-react'
+import { Plus, Users, Building2, MessageCircle, Receipt } from 'lucide-react
+import { formatCurrency } from '@/utils/formatters'
 import PageHeader from '@/components/layout/PageHeader'
 import HeaderIconButton from '@/components/layout/HeaderIconButton'
 import { Button } from '@/components/ui/button'
@@ -259,6 +260,11 @@ export default function PlatformTrusts() {
                     <TableCell>
                       <p className="font-medium">{trust.name}</p>
                       <p className="text-xs text-muted-foreground">{trust.name_hindi}</p>
+                      <p className="text-xs text-muted-foreground">
+                        {trust.billing && trust.billing.invoice_amount > 0
+                          ? `Balance ${formatCurrency(trust.billing.remaining)}${trust.billing.due_date ? ` · due ${trust.billing.due_date}` : ''}`
+                          : 'No invoice'}
+                      </p>
                     </TableCell>
                     <TableCell>
                       <code className="text-xs">{trust.slug || '—'}</code>
@@ -283,6 +289,12 @@ export default function PlatformTrusts() {
                     </TableCell>
                     <TableCell className="text-right">
                       <div className="flex justify-end gap-2">
+                        <Button asChild variant="outline" size="sm">
+                          <Link to={`/platform/trusts/${trust.id}/billing`}>
+                            <Receipt className="mr-1.5 h-3.5 w-3.5" />
+                            Billing
+                          </Link>
+                        </Button>
                         <Button type="button" variant="outline" size="sm" onClick={() => openNumber(trust)}>
                           Number
                         </Button>

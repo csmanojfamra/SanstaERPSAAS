@@ -34,6 +34,15 @@ const defaultForm = {
   admin_username: '',
   admin_password: '',
   admin_password_confirm: '',
+  invoice_amount: '',
+  payment_received: '',
+  amc_amount: '',
+  amc_start: '',
+  amc_end: '',
+  due_date: '',
+  payment_mode: 'NEFT',
+  payment_reference: '',
+  billing_notes: '',
 }
 
 export default function OnboardTrust() {
@@ -47,6 +56,20 @@ export default function OnboardTrust() {
     e.preventDefault()
     if (form.admin_password !== form.admin_password_confirm) {
       toast({ title: 'Passwords do not match', variant: 'destructive' })
+      return
+    }
+    const invoice = form.invoice_amount === '' ? 0 : Number(form.invoice_amount)
+    const received = form.payment_received === '' ? 0 : Number(form.payment_received)
+    if (received > invoice) {
+      toast({ title: 'Payment received cannot be more than the invoice', variant: 'destructive' })
+      return
+    }
+    if (invoice - received > 0 && !form.due_date) {
+      toast({ title: 'Enter a due date for the remaining balance', variant: 'destructive' })
+      return
+    }
+    if ((form.amc_start && !form.amc_end) || (!form.amc_start && form.amc_end)) {
+      toast({ title: 'Enter both AMC start and end dates', variant: 'destructive' })
       return
     }
 
@@ -66,6 +89,15 @@ export default function OnboardTrust() {
         admin_name: form.admin_name.trim(),
         admin_username: form.admin_username.trim().toLowerCase(),
         admin_password: form.admin_password,
+        invoice_amount: invoice,
+        payment_received: received,
+        amc_amount: form.amc_amount === '' ? 0 : Number(form.amc_amount),
+        amc_start: form.amc_start,
+        amc_end: form.amc_end,
+        due_date: form.due_date,
+        payment_mode: form.payment_mode,
+        payment_reference: form.payment_reference.trim(),
+        billing_notes: form.billing_notes.trim(),
       }
       const { data } = await api.post('/platform/trusts', payload)
       toast({
@@ -199,6 +231,62 @@ export default function OnboardTrust() {
                 onChange={(e) => set('admin_password_confirm', e.target.value)}
                 required
               />
+            </div>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">Invoice and AMC</CardTitle>
+            <CardDescription>
+              Partial payment is allowed at activation. If a balance remains, set the due date. The tenant admin gets a reminder 5 days before the due date and can skip it to keep working. The trust deactivates 5 days after the due date if the balance is still unpaid.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="grid gap-4 sm:grid-cols-2">
+            <div>
+              <RequiredLabel optional htmlFor="invoice_amount">Invoice amount</RequiredLabel>
+              <Input id="invoice_amount" type="number" min="0" step="0.01" value={form.invoice_amount} onChange={(e) => set('invoice_amount', e.target.value)} />
+            </div>
+            <div>
+              <RequiredLabel optional htmlFor="payment_received">Payment received now</RequiredLabel>
+              <Input id="payment_received" type="number" min="0" step="0.01" value={form.payment_received} onChange={(e) => set('payment_received', e.target.value)} />
+            </div>
+            <div>
+              <Label htmlFor="payment_mode">Payment mode</Label>
+              <select
+                id="payment_mode"
+                className="flex h-9 w-full rounded-md border bg-transparent px-3 text-sm"
+                value={form.payment_mode}
+                onChange={(e) => set('payment_mode', e.target.value)}
+              >
+                {['NEFT', 'UPI', 'CASH', 'RTGS', 'CHEQUE', 'ONLINE'].map((mode) => (
+                  <option key={mode} value={mode}>{mode}</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <Label htmlFor="payment_reference">Payment reference</Label>
+              <Input id="payment_reference" value={form.payment_reference} onChange={(e) => set('payment_reference', e.target.value)} />
+            </div>
+            <div>
+              <Label htmlFor="due_date">Balance due date</Label>
+              <Input id="due_date" type="date" value={form.due_date} onChange={(e) => set('due_date', e.target.value)} />
+            </div>
+            <div>
+              <RequiredLabel optional htmlFor="amc_amount">AMC amount</RequiredLabel>
+              <Input id="amc_amount" type="number" min="0" step="0.01" value={form.amc_amount} onChange={(e) => set('amc_amount', e.target.value)} />
+            </div>
+            <div>
+              <Label htmlFor="amc_start">AMC start</Label>
+              <Input id="amc_start" type="date" value={form.amc_start} onChange={(e) => set('amc_start', e.target.value)} />
+            </div>
+            <div>
+              <Label htmlFor="amc_end">AMC end</Label>
+              <Input id="amc_end" type="date" value={form.amc_end} onChange={(e) => set('amc_end', e.target.value)} />
+            </div>
+            <div className="sm:col-span-2">
+              <Label htmlFor="billing_notes">Billing notes</Label>
+              <Input id="billing_notes" value={form.billing_notes} onChange={(e) => set('billing_notes', e.target.value)} />
             </div>
           </CardContent>
         </Card>

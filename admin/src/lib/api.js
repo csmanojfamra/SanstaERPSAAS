@@ -23,7 +23,10 @@ api.interceptors.response.use(
       error.message ||
       'Something went wrong'
 
-    if (error.response?.status === 401) {
+    if (
+      error.response?.status === 401 ||
+      error.response?.data?.code === 'BILLING_SUSPENDED'
+    ) {
       const { logout } = useAuthStore.getState()
       logout()
       const base = import.meta.env.BASE_URL || '/'

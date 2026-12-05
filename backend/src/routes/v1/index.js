@@ -11,6 +11,7 @@ const platformOnly = [authMiddleware, requirePlatformAdmin]
 
 router.use('/auth', require('./auth'))
 router.use('/platform', platformOnly, require('./platform'))
+router.use('/billing', protect, require('./billing'))
 router.use('/donations', protect, require('./donations'))
 router.use('/donors', protect, require('./donors'))
 router.use('/prasad-tokens', protect, require('./prasad'))

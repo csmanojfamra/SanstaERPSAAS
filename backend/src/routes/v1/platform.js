@@ -3,10 +3,23 @@ const bcrypt = require('bcryptjs')
 const prisma = require('../../lib/prisma')
 const {
   platformTrustSchema,
+  platformBillingSchema,
+  platformPaymentSchema,
   platformUserSchema,
   platformUserPatchSchema,
   validate,
 } = require('../../utils/validators')
+const {
+  asDate,
+  roundMoney,
+  publicBilling,
+  assertBillingDates,
+  ensureBilling,
+  nextReceiptNumber,
+  applyBillingStatus,
+  getTrustBilling,
+} = require('../../services/billing.service')
+const { generatePlatformReceiptBuffer } = require('../../services/platformReceipt.service')
 const { createAuditLog } = require('../../services/audit.service')
 const { z } = require('zod')
 const {
@@ -58,9 +71,18 @@ router.get('/trusts', async (req, res, next) => {
       orderBy: { created_at: 'desc' },
       include: { _count: { select: { users: true } } },
     })
+    const rows = []
+    for (const trust of trusts) {
+      const evaluated = await applyBillingStatus(trust.id)
+      rows.push({
+        ...trustSummary(trust),
+        is_active: evaluated.is_active == null ? trust.is_active : evaluated.is_active,
+        billing: publicBilling(evaluated.billing),
+      })
+    }
     res.json({
       success: true,
-      trusts: trusts.map(trustSummary),
+      trusts: rows,
     })
   } catch (err) {
     next(err)
@@ -122,6 +144,47 @@ router.post('/trusts', async (req, res, next) => {
         },
       })
 
+      const invoiceAmount = roundMoney(data.invoice_amount || 0)
+      const paymentReceived = roundMoney(data.payment_received || 0)
+      const amcStart = data.amc_start || null
+      const amcEnd = data.amc_end || null
+      const dueDate = data.due_date || null
+      assertBillingDates({
+        invoiceAmount,
+        received: paymentReceived,
+        amcStart,
+        amcEnd,
+        dueDate,
+      })
+
+      const billing = await tx.trustBilling.create({
+        data: {
+          trust_id: trust.id,
+          invoice_amount: invoiceAmount,
+          amc_amount: roundMoney(data.amc_amount || 0),
+          amc_start: amcStart ? asDate(amcStart) : null,
+          amc_end: amcEnd ? asDate(amcEnd) : null,
+          due_date: dueDate ? asDate(dueDate) : null,
+          notes: data.billing_notes || null,
+        },
+      })
+
+      if (paymentReceived > 0) {
+        await tx.trustPayment.create({
+          data: {
+            trust_id: trust.id,
+            billing_id: billing.id,
+            receipt_number: await nextReceiptNumber(tx),
+            amount: paymentReceived,
+            payment_date: asDate(new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })),
+            payment_mode: data.payment_mode || 'NEFT',
+            reference_no: data.payment_reference || null,
+            notes: 'Received at activation',
+            created_by: req.platformAdmin?.id || null,
+          },
+        })
+      }
+
       return { trust, adminUser }
     })
 
@@ -144,6 +207,9 @@ router.post('/trusts', async (req, res, next) => {
       admin_user: userSummary(result.adminUser),
     })
   } catch (err) {
+    if (err.status === 400) {
+      return res.status(400).json({ success: false, message: err.message, code: 'BILLING_INVALID' })
+    }
     if (err.code === 'P2002') {
       return res.status(409).json({
         success: false,
@@ -387,6 +453,136 @@ router.put('/trusts/:trustId/whatsapp', async (req, res, next) => {
       success: true,
       trust: trustSummary(trust),
     })
+  } catch (err) {
+    next(err)
+  }
+})
+
+function billingError(res, err, next) {
+  if (err.status === 400) {
+    return res.status(400).json({ success: false, message: err.message, code: 'BILLING_INVALID' })
+  }
+  return next(err)
+}
+
+// GET /api/v1/platform/trusts/:trustId/billing
+router.get('/trusts/:trustId/billing', async (req, res, next) => {
+  try {
+    const trust = await prisma.trust.findUnique({ where: { id: req.params.trustId } })
+    if (!trust) return res.status(404).json({ success: false, message: 'Trust not found' })
+    const detail = await getTrustBilling(trust.id)
+    res.json({
+      success: true,
+      trust: trustSummary(trust),
+      billing: detail.billing,
+    })
+  } catch (err) {
+    next(err)
+  }
+})
+
+// PUT /api/v1/platform/trusts/:trustId/billing
+router.put('/trusts/:trustId/billing', async (req, res, next) => {
+  try {
+    const trust = await prisma.trust.findUnique({ where: { id: req.params.trustId } })
+    if (!trust) return res.status(404).json({ success: false, message: 'Trust not found' })
+    const data = validate(platformBillingSchema, req.body)
+    const existing = await ensureBilling(trust.id)
+    const payments = await prisma.trustPayment.findMany({ where: { billing_id: existing.id } })
+    const received = roundMoney(payments.reduce((sum, row) => sum + Number(row.amount), 0))
+    assertBillingDates({
+      invoiceAmount: roundMoney(data.invoice_amount),
+      received,
+      amcStart: data.amc_start || null,
+      amcEnd: data.amc_end || null,
+      dueDate: data.due_date || null,
+    })
+    await prisma.trustBilling.update({
+      where: { id: existing.id },
+      data: {
+        invoice_amount: roundMoney(data.invoice_amount),
+        amc_amount: roundMoney(data.amc_amount),
+        amc_start: data.amc_start ? asDate(data.amc_start) : null,
+        amc_end: data.amc_end ? asDate(data.amc_end) : null,
+        due_date: data.due_date ? asDate(data.due_date) : null,
+        notes: data.notes || null,
+      },
+    })
+    await applyBillingStatus(trust.id)
+    const detail = await getTrustBilling(trust.id)
+    res.json({ success: true, billing: detail.billing })
+  } catch (err) {
+    billingError(res, err, next)
+  }
+})
+
+// POST /api/v1/platform/trusts/:trustId/payments
+router.post('/trusts/:trustId/payments', async (req, res, next) => {
+  try {
+    const trust = await prisma.trust.findUnique({ where: { id: req.params.trustId } })
+    if (!trust) return res.status(404).json({ success: false, message: 'Trust not found' })
+    const data = validate(platformPaymentSchema, req.body)
+    const billing = await ensureBilling(trust.id)
+    const payments = await prisma.trustPayment.findMany({ where: { billing_id: billing.id } })
+    const received = roundMoney(payments.reduce((sum, row) => sum + Number(row.amount), 0))
+    const invoice = roundMoney(billing.invoice_amount)
+    const amount = roundMoney(data.amount)
+    if (invoice + 0.001 < received + amount) {
+      return res.status(400).json({
+        success: false,
+        message: 'Payment is more than the invoice balance. Increase the invoice amount first.',
+        code: 'BILLING_INVALID',
+      })
+    }
+    const payment = await prisma.$transaction(async (tx) => {
+      return tx.trustPayment.create({
+        data: {
+          trust_id: trust.id,
+          billing_id: billing.id,
+          receipt_number: await nextReceiptNumber(tx),
+          amount,
+          payment_date: asDate(data.payment_date),
+          payment_mode: data.payment_mode,
+          reference_no: data.reference_no || null,
+          notes: data.notes || null,
+          created_by: req.platformAdmin?.id || null,
+        },
+      })
+    })
+    await applyBillingStatus(trust.id)
+    const detail = await getTrustBilling(trust.id)
+    res.status(201).json({
+      success: true,
+      payment: detail.billing.payments.find((row) => row.id === payment.id) || payment,
+      billing: detail.billing,
+    })
+  } catch (err) {
+    billingError(res, err, next)
+  }
+})
+
+// GET /api/v1/platform/trusts/:trustId/payments/:paymentId/pdf
+router.get('/trusts/:trustId/payments/:paymentId/pdf', async (req, res, next) => {
+  try {
+    const payment = await prisma.trustPayment.findFirst({
+      where: { id: req.params.paymentId, trust_id: req.params.trustId },
+    })
+    if (!payment) return res.status(404).json({ success: false, message: 'Receipt not found' })
+    const trust = await prisma.trust.findUnique({ where: { id: payment.trust_id } })
+    const detail = await getTrustBilling(trust.id)
+    const buffer = await generatePlatformReceiptBuffer({
+      payment: {
+        ...payment,
+        payment_date: payment.payment_date,
+        amount: Number(payment.amount),
+      },
+      trust,
+      billing: detail.billing,
+    })
+    const filename = `${payment.receipt_number.replace(/\//g, '-')}.pdf`
+    res.setHeader('Content-Type', 'application/pdf')
+    res.setHeader('Content-Disposition', `inline; filename="${filename}"`)
+    res.send(buffer)
   } catch (err) {
     next(err)
   }

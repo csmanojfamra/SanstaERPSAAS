@@ -1,10 +1,12 @@
 const prisma = require('../lib/prisma')
+const { applyBillingStatus, SUSPENDED_MESSAGE } = require('../services/billing.service')
 
 module.exports = async (req, res, next) => {
   try {
+    await applyBillingStatus(req.jwtUser.trust_id)
     const user = await prisma.user.findFirst({
       where: { id: req.jwtUser.id, trust_id: req.jwtUser.trust_id },
-      include: { trust: true },
+      include: { trust: { include: { billing: true } } },
     })
 
     if (!user) {
@@ -23,11 +25,12 @@ module.exports = async (req, res, next) => {
       })
     }
 
-    if (!user.trust.is_active) {
+    if (!user.trust.is_active && !user.is_platform_admin) {
+      const suspended = Boolean(user.trust.billing?.suspended_for_dues)
       return res.status(403).json({
         success: false,
-        message: 'Trust account is inactive',
-        code: 'TRUST_INACTIVE',
+        message: suspended ? SUSPENDED_MESSAGE : 'Trust account is inactive',
+        code: suspended ? 'BILLING_SUSPENDED' : 'TRUST_INACTIVE',
       })
     }
 

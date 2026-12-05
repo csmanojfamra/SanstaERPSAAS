@@ -217,6 +217,32 @@ const platformTrustSchema = z.object({
     .max(50)
     .regex(/^[a-z0-9@._-]+$/, 'Username may use lowercase letters, numbers, @, dot, underscore, hyphen'),
   admin_password: passwordField,
+  invoice_amount: z.coerce.number().nonnegative().max(100000000).optional(),
+  payment_received: z.coerce.number().nonnegative().max(100000000).optional(),
+  amc_amount: z.coerce.number().nonnegative().max(100000000).optional(),
+  amc_start: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().or(z.literal('')),
+  amc_end: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().or(z.literal('')),
+  due_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().or(z.literal('')),
+  payment_mode: z.enum(['CASH', 'UPI', 'NEFT', 'RTGS', 'CHEQUE', 'ONLINE']).optional(),
+  payment_reference: z.string().max(80).optional().or(z.literal('')),
+  billing_notes: z.string().max(500).optional().or(z.literal('')),
+})
+
+const platformBillingSchema = z.object({
+  invoice_amount: z.coerce.number().nonnegative().max(100000000),
+  amc_amount: z.coerce.number().nonnegative().max(100000000),
+  amc_start: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().or(z.literal('')),
+  amc_end: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().or(z.literal('')),
+  due_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().or(z.literal('')),
+  notes: z.string().max(500).optional().or(z.literal('')),
+})
+
+const platformPaymentSchema = z.object({
+  amount: z.coerce.number().positive().max(100000000),
+  payment_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  payment_mode: z.enum(['CASH', 'UPI', 'NEFT', 'RTGS', 'CHEQUE', 'ONLINE']).default('NEFT'),
+  reference_no: z.string().max(80).optional().or(z.literal('')),
+  notes: z.string().max(500).optional().or(z.literal('')),
 })
 
 const platformUserSchema = z.object({
@@ -325,6 +351,8 @@ module.exports = {
   vendorSchema,
   loginSchema,
   platformTrustSchema,
+  platformBillingSchema,
+  platformPaymentSchema,
   platformUserSchema,
   platformUserPatchSchema,
   trustUserSchema,

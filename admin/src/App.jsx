@@ -27,6 +27,7 @@ import PlatformLayout from '@/layouts/PlatformLayout'
 import PlatformTrusts from '@/pages/platform/Trusts'
 import OnboardTrust from '@/pages/platform/OnboardTrust'
 import TrustUsers from '@/pages/platform/TrustUsers'
+import TrustBilling from '@/pages/platform/TrustBilling'
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -56,6 +57,7 @@ export default function App() {
                 <Route index element={<PlatformTrusts />} />
                 <Route path="onboard" element={<OnboardTrust />} />
                 <Route path="trusts/:trustId/users" element={<TrustUsers />} />
+                <Route path="trusts/:trustId/billing" element={<TrustBilling />} />
               </Route>
               <Route element={<AppLayout />}>
                 <Route index element={<Navigate to="/dashboard" replace />} />

@@ -9,6 +9,7 @@ const { loginSchema, validate } = require('../../utils/validators')
 const { createAuditLog } = require('../../services/audit.service')
 const { createNotification } = require('../../services/notification.service')
 const { resolveTrustFromRequest } = require('../../services/tenant.service')
+const { applyBillingStatus, noticeFromSummary, SUSPENDED_MESSAGE } = require('../../services/billing.service')
 
 // POST /api/v1/auth/login
 router.post('/login', loginLimiter, async (req, res, next) => {
@@ -32,7 +33,6 @@ router.post('/login', loginLimiter, async (req, res, next) => {
           username,
           trust_id: tenantResolution.trust.id,
           is_active: true,
-          trust: { is_active: true },
         },
         include: { trust: true },
       })
@@ -41,12 +41,13 @@ router.post('/login', loginLimiter, async (req, res, next) => {
         where: {
           username,
           is_active: true,
-          trust: { is_active: true },
         },
         include: { trust: true },
       })
 
-      if (matches.length > 1) {
+      const activeMatches = matches.filter((row) => row.trust?.is_active || row.is_platform_admin)
+      const pool = activeMatches.length ? activeMatches : matches
+      if (pool.length > 1) {
         return res.status(400).json({
           success: false,
           message:
@@ -55,7 +56,7 @@ router.post('/login', loginLimiter, async (req, res, next) => {
         })
       }
 
-      user = matches[0] || null
+      user = pool[0] || null
     }
 
     if (!user) {
@@ -74,6 +75,22 @@ router.post('/login', loginLimiter, async (req, res, next) => {
         code: 'INVALID_CREDENTIALS',
       })
     }
+
+    const evaluated = await applyBillingStatus(user.trust_id)
+    if (evaluated.is_active === false) {
+      user.trust.is_active = false
+    } else if (evaluated.is_active === true) {
+      user.trust.is_active = true
+    }
+    if (!user.trust.is_active && !user.is_platform_admin) {
+      const suspended = Boolean(evaluated.billing?.suspended_for_dues || evaluated.summary?.past_grace)
+      return res.status(403).json({
+        success: false,
+        message: suspended ? SUSPENDED_MESSAGE : 'Trust account is inactive',
+        code: suspended ? 'BILLING_SUSPENDED' : 'TRUST_INACTIVE',
+      })
+    }
+    const billingNotice = user.is_platform_admin ? null : noticeFromSummary(evaluated.summary)
 
     const token = jwt.sign(
       {
@@ -153,6 +170,7 @@ router.post('/login', loginLimiter, async (req, res, next) => {
         opening_cash_balance: Number(safeTrust.opening_cash_balance || 0),
         opening_bank_balance: Number(safeTrust.opening_bank_balance || 0),
       },
+      billing_notice: billingNotice,
     })
   } catch (err) {
     next(err)
